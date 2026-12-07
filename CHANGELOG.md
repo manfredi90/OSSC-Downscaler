@@ -1,6 +1,14 @@
 Changelog
 =========
 
+v1.7
+----
+
+### Improved
+- 1280x1024: stored in RGB 4:4:4 instead of YCbCr 4:2:2 (full color
+  resolution: colored details 1 pixel wide keep their color). The flicker
+  filter works as before.
+
 v1.6.2
 ------
 
