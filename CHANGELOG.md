@@ -1,6 +1,17 @@
 Changelog
 =========
 
+v1.8
+----
+
+### Improved
+- 1024x768 and 1280x960: stored in RGB 4:4:4 instead of YCbCr 4:2:2
+  (full color resolution), like 480p, 640x480, 576p and 1280x1024.
+- Larger line buffer (8704 words instead of 8192) and blend accumulator
+  (1024 units instead of 768), from M9K memory freed by a smaller CPU
+  instruction cache (1 way of 2 KB instead of 2 ways of 2 KB). Idea by
+  Markus Hiienkari, creator of the OSSC.
+
 v1.7
 ----
 

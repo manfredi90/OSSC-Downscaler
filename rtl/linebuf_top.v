@@ -85,7 +85,7 @@ module linebuf_top (
     input [9:0] lb_stride,
     input [5:0] lb_slots,
     input lb_rgb,
-    input [12:0] lb_rd_base,
+    input [13:0] lb_rd_base,
     output [7:0] R_linebuf,
     output [7:0] G_linebuf,
     output [7:0] B_linebuf,
@@ -287,35 +287,35 @@ end else begin // EMIF_ENABLE
 
 reg [5:0] ypos_wraddr;
 reg [10:0] ypos_prev;
-reg [12:0] linebuf_wraddr_r;
+reg [13:0] linebuf_wraddr_r;
 reg [31:0] linebuf_wrdata;
 reg linebuf_wren;
 
-// 8192 x 32 RAM shared by all layouts. Layouts 0-2 store one RGB pixel per
+// 8704 x 32 RAM (see linebuf.v) shared by all layouts. Layouts 0-2 store one RGB pixel per
 // word (2 x 2048, 8 x 1024, 16 x 512 pixels); layout 3 stores two pixels per
 // word in YCbCr 4:2:2 {Y0, Y1, Cb, Cr} with a runtime line stride (lb_stride
 // words per line, lb_slots lines). Deeper layouts absorb the read/write drift
 // of a non-integer output line period (e.g. 750 input lines -> 262).
 wire lbs = (lb_layout == 2'h3);     // runtime stride layout
 wire lb422 = lbs & ~lb_rgb;
-reg [12:0] linebuf_rdaddr;
+reg [13:0] linebuf_rdaddr;
 reg wr_x_ok;
 always @(*) begin
     case (lb_layout)
         2'h1: begin
-            linebuf_rdaddr = {ypos_lb[2:0], xpos_lb[9:0]};
+            linebuf_rdaddr = {1'b0, ypos_lb[2:0], xpos_lb[9:0]};
             wr_x_ok = (xpos_i[10] == 1'b0);
         end
         2'h2: begin
-            linebuf_rdaddr = {ypos_lb[3:0], xpos_lb[8:0]};
+            linebuf_rdaddr = {1'b0, ypos_lb[3:0], xpos_lb[8:0]};
             wr_x_ok = (xpos_i[10:9] == 2'b00);
         end
         2'h3: begin
-            linebuf_rdaddr = lb_rd_base + (lb_rgb ? {2'h0, xpos_lb} : {3'h0, xpos_lb[10:1]});
+            linebuf_rdaddr = lb_rd_base + (lb_rgb ? {3'h0, xpos_lb} : {4'h0, xpos_lb[10:1]});
             wr_x_ok = 1'b1;
         end
         default: begin
-            linebuf_rdaddr = {1'b0, ypos_lb[0], xpos_lb[10:0]};
+            linebuf_rdaddr = {2'b0, ypos_lb[0], xpos_lb[10:0]};
             wr_x_ok = 1'b1;
         end
     endcase
@@ -449,7 +449,7 @@ reg [10:0] x_1;
 reg v_1;
 
 // line buffer base address of the line being written (layout 3)
-reg [12:0] wr_base, wr_base_p;
+reg [13:0] wr_base, wr_base_p;
 reg [5:0] ypos_wraddr_d;
 
 always @(posedge PCLK_CAP_i) begin
@@ -554,9 +554,9 @@ reg [10:0] ua0, ua1;
 reg uv0, uv1;
 reg ublend1;
 
-// blend accumulator: one line of units, 9 bits per channel (RGB: 768
-// pixels, 4:2:2: 768 pixel pairs)
-(* ramstyle = "M9K", max_depth = 256 *) reg [35:0] acc_mem [0:767];   // 3 x (256 x 36)
+// blend accumulator: one line of units, 9 bits per channel (RGB: 1024
+// pixels, 4:2:2: 1024 pixel pairs)
+(* ramstyle = "M9K", max_depth = 256 *) reg [35:0] acc_mem [0:1023];  // 4 x (256 x 36)
 reg [35:0] acc_q, acc_q2;
 reg [11:0] vc0_1b, vc1_1b, vc2_1b;     // flicker filter: this line's weighted R, G, B
 reg [31:0] u1b;
@@ -653,7 +653,7 @@ reg uv2, blended_2;
 always @(posedge PCLK_CAP_i) begin
     // accumulate the lines of the blend window that are not written
     // blend RAM write (registered: each unit is written once per line)
-    acc_we <= vflt ? (uv1b & (ua1b < 11'd768)) : (uv1b & ds_inblend & ~ds_store & (ua1b < 11'd768));
+    acc_we <= vflt ? (uv1b & (ua1b < 11'd1024)) : (uv1b & ds_inblend & ~ds_store & (ua1b < 11'd1024));
     acc_wa <= ua1b[9:0];
     acc_wd <= vflt ? (vf_center ? {vs0[11:0], vs1[11:0], vs2[11:0]} : {vc0_1b, vc1_1b, vc2_1b}) :
               (ds_first ? (w31 ? (fld_b ? {2'b0, u1b[31:25], 2'b0, u1b[23:17], 2'b0, u1b[15:9], 2'b0, u1b[7:1]} :
@@ -708,10 +708,10 @@ wire [31:0] u3_out = vflt ? {vout_3, 8'h0} : (blended_3 ? {b0, b1, b2, b3} : u3)
 always @(posedge PCLK_CAP_i) begin
     // U3 -> line buffer write
     case (lb_layout)
-        2'h1: linebuf_wraddr_r <= {ypos_wraddr[2:0], ua3[9:0]};
-        2'h2: linebuf_wraddr_r <= {ypos_wraddr[3:0], ua3[8:0]};
-        2'h3: linebuf_wraddr_r <= wr_base + {2'h0, ua3};
-        default: linebuf_wraddr_r <= {1'b0, ypos_wraddr[0], ua3};
+        2'h1: linebuf_wraddr_r <= {1'b0, ypos_wraddr[2:0], ua3[9:0]};
+        2'h2: linebuf_wraddr_r <= {1'b0, ypos_wraddr[3:0], ua3[8:0]};
+        2'h3: linebuf_wraddr_r <= wr_base + {3'h0, ua3};
+        default: linebuf_wraddr_r <= {2'b0, ypos_wraddr[0], ua3};
     endcase
     linebuf_wrdata <= lb422 ? u3_out : {8'h0, u3_out[31:8]};
     linebuf_wren <= uv3;

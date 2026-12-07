@@ -49,10 +49,10 @@ module linebuf (
 	q);
 
 	input	[31:0]  data;
-	input	[12:0]  rdaddress;
+	input	[13:0]  rdaddress;
 	input	  rdclock;
 	input	  rdclocken;
-	input	[12:0]  wraddress;
+	input	[13:0]  wraddress;
 	input	  wrclock;
 	input	  wrclocken;
 	input	  wren;
@@ -68,9 +68,45 @@ module linebuf (
 // synopsys translate_on
 `endif
 
-	wire [31:0] sub_wire0;
-	wire [31:0] q = sub_wire0[31:0];
+	// Downscaler: the 32-bit line buffer in 2 memories, 8192 + 512 = 8704
+	// words in 32 + 2 M9K (the 2 M9K freed by the 1-way CPU instruction
+	// cache, see scripts/patches/ibex-icache-1way.patch). Addresses
+	// 8704-16383 are not stored. Same latency as one altsyncram
+	// (registered address and output, rdclocken on both).
+	wire [1:0] wsel = ~wraddress[13] ? 2'b01 : ((wraddress[12:9] == 4'h0) ? 2'b10 : 2'b00);
+	wire [1:0] rsel = ~rdaddress[13] ? 2'd0 : ((rdaddress[12:9] == 4'h0) ? 2'd1 : 2'd2);
+	reg [1:0] rsel_1, rsel_2;
+	always @(posedge rdclock) begin
+		if (rdclocken) begin
+			rsel_1 <= rsel;
+			rsel_2 <= rsel_1;
+		end
+	end
+	wire [31:0] q0, q1;
+	assign q = (rsel_2 == 2'd0) ? q0 : ((rsel_2 == 2'd1) ? q1 : 32'h0);
 
+	linebuf_part #(.DEPTH(8192), .AW(13)) part0 (.data(data), .wraddress(wraddress[12:0]), .wren(wren & wsel[0]), .wrclock(wrclock), .wrclocken(wrclocken),
+	                                             .rdaddress(rdaddress[12:0]), .rdclock(rdclock), .rdclocken(rdclocken), .q(q0));
+	linebuf_part #(.DEPTH(512), .AW(9))   part1 (.data(data), .wraddress(wraddress[8:0]), .wren(wren & wsel[1]), .wrclock(wrclock), .wrclocken(wrclocken),
+	                                             .rdaddress(rdaddress[8:0]), .rdclock(rdclock), .rdclocken(rdclocken), .q(q1));
+endmodule
+
+// one part of the split line buffer (simple dual port, registered address
+// and output on the read side)
+module linebuf_part #(
+	parameter DEPTH = 4096,
+	parameter AW = 12
+) (
+	input [31:0] data,
+	input [AW-1:0] wraddress,
+	input wren,
+	input wrclock,
+	input wrclocken,
+	input [AW-1:0] rdaddress,
+	input rdclock,
+	input rdclocken,
+	output [31:0] q
+);
 	altsyncram	altsyncram_component (
 				.address_a (wraddress),
 				.address_b (rdaddress),
@@ -80,7 +116,7 @@ module linebuf (
 				.clocken1 (rdclocken),
 				.data_a (data),
 				.wren_a (wren),
-				.q_b (sub_wire0),
+				.q_b (q),
 				.aclr0 (1'b0),
 				.aclr1 (1'b0),
 				.addressstall_a (1'b0),
@@ -103,20 +139,20 @@ module linebuf (
 		altsyncram_component.clock_enable_output_b = "NORMAL",
 		altsyncram_component.intended_device_family = "Cyclone IV E",
 		altsyncram_component.lpm_type = "altsyncram",
-		altsyncram_component.numwords_a = 8192,
-		altsyncram_component.numwords_b = 8192,
+		altsyncram_component.numwords_a = DEPTH,
+		altsyncram_component.numwords_b = DEPTH,
 		altsyncram_component.operation_mode = "DUAL_PORT",
 		altsyncram_component.outdata_aclr_b = "NONE",
 		altsyncram_component.outdata_reg_b = "CLOCK1",
 		altsyncram_component.power_up_uninitialized = "FALSE",
-		altsyncram_component.widthad_a = 13,
-		altsyncram_component.widthad_b = 13,
+		altsyncram_component.widthad_a = AW,
+		altsyncram_component.widthad_b = AW,
 		altsyncram_component.width_a = 32,
 		altsyncram_component.width_b = 32,
 		altsyncram_component.width_byteena_a = 1;
-
-
 endmodule
+
+
 
 // ============================================================
 // CNX file retrieval info

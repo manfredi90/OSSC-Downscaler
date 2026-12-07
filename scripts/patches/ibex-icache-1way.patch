@@ -1,0 +1,28 @@
+diff --git a/rtl/ibex_icache.sv b/rtl/ibex_icache.sv
+index 6804d6e..95c2784 100644
+--- a/rtl/ibex_icache.sv
++++ b/rtl/ibex_icache.sv
+@@ -402,7 +402,7 @@ endgenerate
+ 
+   always_ff @(posedge clk_i or negedge rst_ni) begin
+     if (!rst_ni) begin
+-      round_robin_way_q <= {{IC_NUM_WAYS-1{1'b0}}, 1'b1};
++      round_robin_way_q <= 1;
+     end else if (lookup_valid_ic1) begin
+       round_robin_way_q <= round_robin_way_ic1;
+     end
+diff --git a/rtl/ibex_pkg.sv b/rtl/ibex_pkg.sv
+index 5a939c7..f53481c 100644
+--- a/rtl/ibex_pkg.sv
++++ b/rtl/ibex_pkg.sv
+@@ -368,8 +368,8 @@ package ibex_pkg;
+   parameter int unsigned BUS_SIZE         = 32;
+   parameter int unsigned BUS_BYTES        = BUS_SIZE/8;
+   parameter int unsigned BUS_W            = $clog2(BUS_BYTES);
+-  parameter int unsigned IC_SIZE_BYTES    = 4096;
+-  parameter int unsigned IC_NUM_WAYS      = 2;
++  parameter int unsigned IC_SIZE_BYTES    = 2048;  // downscaler: 1-way, frees 3 M9K for the line buffer
++  parameter int unsigned IC_NUM_WAYS      = 1;
+   parameter int unsigned IC_LINE_SIZE     = 64;
+   parameter int unsigned IC_LINE_BYTES    = IC_LINE_SIZE/8;
+   parameter int unsigned IC_LINE_W        = $clog2(IC_LINE_BYTES);

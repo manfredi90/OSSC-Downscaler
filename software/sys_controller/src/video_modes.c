@@ -269,16 +269,18 @@ static const ds_mode_t ds_modes[] = {
     // 1280x960 (VESA DMT timing, 1800x1000, 108MHz): 4 lines per output line
     // (exactly 240 rows: 320x240 content scaled x4), 2 ADC samples averaged
     // per stored pixel, 640 pixels, 3 clocks per pixel; 480i: field A = lines
-    // 0-1, field B = lines 2-3 of each group
-    { HDMI_Unknown,    1000,  900, 2400, 262, 3, 2, 3,  0, 0,   0, 0, 1, 0, 0, 0, "960p>240p",  0, 0, 0, 1 },
-    { HDMI_Unknown,    1000,  900, 2400, 525, 3, 2, 3,  0, 0,   0, 0, 1, 1, 3, 2, "960p>480i",  0, 0, 0, 1 },
+    // 0-1, field B = lines 2-3 of each group. RGB 4:4:4 (13 line buffer
+    // slots).
+    { HDMI_Unknown,    1000,  900, 2400, 262, 3, 2, 3,  0, 0,   0, 0, 1, 0, 0, 0, "960p>240p",  0, 0, 0, 1, 1 },
+    { HDMI_Unknown,    1000,  900, 2400, 525, 3, 2, 3,  0, 0,   0, 0, 1, 1, 3, 2, "960p>480i",  0, 0, 0, 1, 1 },
     // 1024x768 (VESA DMT timing, 1344x806, 65MHz): 3 lines per output line
     // (806 / 262 = 3.08), the 720 lines in the middle (24 cropped at the top
     // and the bottom) -> 240 rows, and the 960 pixels in the middle (32
     // cropped per side, 4:3) at full resolution, 2 clocks per pixel; 480i as
-    // 720p (field A = line 0, field B = lines 1-2)
-    { HDMI_Unknown,     806, 1344, 2400, 262, 2, 1, 3,  0, 24,  32, 0, 0, 0, 0, 0, "XGA>240p",   0, 0, 0, 1 },
-    { HDMI_Unknown,     806, 1344, 2400, 525, 2, 1, 3,  0, 24,  32, 0, 0, 1, 2, 2, "XGA>480i",   0, 0, 0, 1 },
+    // 720p (field A = line 0, field B = lines 1-2). RGB 4:4:4 (9 line buffer
+    // slots, 960 of the 1024 blend accumulator units).
+    { HDMI_Unknown,     806, 1344, 2400, 262, 2, 1, 3,  0, 24,  32, 0, 0, 0, 0, 0, "XGA>240p",   0, 0, 0, 1, 1 },
+    { HDMI_Unknown,     806, 1344, 2400, 525, 2, 1, 3,  0, 24,  32, 0, 0, 1, 2, 2, "XGA>480i",   0, 0, 0, 1, 1 },
     // 1280x1024 (VESA DMT timing, 1688x1066, 108MHz): 4 lines per output line
     // (1066 / 262 = 4.07), the 960 lines in the middle (32 cropped at the
     // top and the bottom) -> 240 rows, 2 ADC samples averaged, 3 clocks per
@@ -286,7 +288,7 @@ static const ds_mode_t ds_modes[] = {
     // PLL ratio in the limits: the ADC takes 1680 samples per line (0.5%
     // fewer: 1274 active samples, 1 cropped per side, 636 stored pixels).
     // RGB 4:4:4 rows (full color resolution): 636 pixels fit the line buffer
-    // with ~5 lines of margin and the blend accumulator (768 units).
+    // with ~6 lines of margin.
     { HDMI_Unknown,    1066,  840, 2400, 262, 3, 2, 3,  0, 32,   1, 0, 1, 0, 0, 0, "SXGA>240p",  0, 0, 0, 1, 1, 0, 0, 0, 1680 },
     { HDMI_Unknown,    1066,  840, 2400, 525, 3, 2, 3,  0, 32,   1, 0, 1, 1, 3, 2, "SXGA>480i",  0, 0, 0, 1, 1, 0, 0, 0, 1680 },
     // 576p50: 720 pixels (864/line, 27MHz), 3 clocks per pixel, RGB 4:4:4 as
@@ -353,7 +355,8 @@ static const ds_mode_t ds_modes[] = {
 #define DS_VFLT(m, cc)      ((m)->ilace && ((m)->vdec == 1) && (m)->rgb444 && (cc)->ds_flicker && ((cc)->ds_flicker <= 4))
 // line buffer words per stored line / number of lines (layout 3)
 #define DS_LB_STRIDE(m, w)  ((m)->rgb444 ? (w) : (((w)+1)/2))
-#define DS_LB_SLOTS(st)     (((8192/(st)) > 63) ? 63 : (8192/(st)))
+#define DS_LB_WORDS         8704    // 8192 + 512, see linebuf.v
+#define DS_LB_SLOTS(st)     (((DS_LB_WORDS/(st)) > 63) ? 63 : (DS_LB_WORDS/(st)))
 static uint16_t ds_framesync_line, ds_v_active, ds_hofs;
 
 // ADC samples per stored sample

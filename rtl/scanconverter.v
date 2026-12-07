@@ -210,7 +210,7 @@ reg frame_change_sync1_reg, frame_change_sync2_reg, frame_change_prev, frame_cha
 reg in_field;
 // line buffer layout 3: number of lines and base address of the line being read
 wire [10:0] LB_NUM = (lb_layout == 2'h3) ? {5'h0, lb_slots} : NUM_LINE_BUFFERS;
-reg [12:0] lb_rd_base, lb_rd_base_next;
+reg [13:0] lb_rd_base, lb_rd_base_next;
 always @(posedge PCLK_OUT_i)
     lb_rd_base_next <= ypos_lb_next[5:0] * lb_stride;
 reg [19:0] fp_ctr;

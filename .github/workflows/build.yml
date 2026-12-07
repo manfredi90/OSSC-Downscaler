@@ -30,6 +30,7 @@ jobs:
           git submodule update --init --recursive --depth 1
           # downscaler firmware patches to submodules
           git -C ip/ibex_qsys apply ../../scripts/patches/ibex_qsys-no-debug.patch
+          git -C ip/ibex_qsys/ibex apply ../../../scripts/patches/ibex-icache-1way.patch
 
       # Toolchain packages are cached (installed without network on later
       # runs): the apt mirrors sometimes hang
