@@ -1,6 +1,14 @@
 Changelog
 =========
 
+v1.6.2
+------
+
+### Fixed
+- Test pattern input: changes to "Test pattern", "CSync on HSYNC" and
+  "HDMI range" now apply right away (before, they only took effect after
+  selecting another input).
+
 v1.6.1
 ------
 
