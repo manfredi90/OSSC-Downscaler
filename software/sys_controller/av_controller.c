@@ -1095,6 +1095,7 @@ int init_hw()
     // Setup test pattern (240p, 15kHz)
     ds_safe_screen = 1;
     get_testpattern_mode(&cm.cc, &vmode_in, &vmode_out, &vm_conf);
+    update_osd_size(&vmode_out);
     update_sc_config();
 
     // init always in HDMI mode (fixes yellow screen bug)

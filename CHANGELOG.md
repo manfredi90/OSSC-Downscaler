@@ -12,6 +12,9 @@ v1.8
   instruction cache (1 way of 2 KB instead of 2 ways of 2 KB). Idea by
   Markus Hiienkari, creator of the OSSC.
 
+### Fixed
+- Menu too narrow on the test pattern shown at boot (no source selected).
+
 v1.7
 ----
 
