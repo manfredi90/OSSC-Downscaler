@@ -3,6 +3,7 @@ name: Build secondary firmware
 on:
   push:
     branches: [downscaler]
+    paths-ignore: ['sim/**']
   workflow_dispatch:
 
 env:
