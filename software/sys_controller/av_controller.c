@@ -28,6 +28,7 @@
 #include "ths7353.h"
 #include "pcm1862.h"
 #include "video_modes.h"
+#include "out_clock.h"
 #include "lcd.h"
 #include "flash.h"
 #include "sdcard.h"
@@ -230,10 +231,108 @@ inline void TX_enable(tx_mode_t mode)
     SetAVMute(FALSE);
 }
 
+// Scan chain data for output = reference x m/(n*c)
+static void pll_put(uint8_t *bits, int *pos, uint32_t val, int nbits) {
+    int i;
+    for (i=nbits-1; i>=0; i--)
+        bits[(*pos)++] = (val >> i) & 1;
+}
+
+static void pll_put_counter(uint8_t *bits, int *pos, uint16_t cnt) {
+    if (cnt <= 1) {
+        pll_put(bits, pos, 1, 1);        // bypass
+        pll_put(bits, pos, 0, 17);
+    } else {
+        pll_put(bits, pos, 0, 1);
+        pll_put(bits, pos, (cnt+1)/2, 8);
+        pll_put(bits, pos, cnt & 1, 1);
+        pll_put(bits, pos, cnt/2, 8);
+    }
+}
+
+static void pll_make(uint16_t n, uint16_t m, uint16_t c, pll_config_t *cfg) {
+    uint8_t bits[144];      // chain order, first = shifted last
+    int pos = 0, i, k;
+
+    pll_put(bits, &pos, 0x01001, 18);     // control bits of the lo-bw configs
+    pll_put_counter(bits, &pos, n);
+    pll_put_counter(bits, &pos, m);
+    pll_put_counter(bits, &pos, c);
+    for (i=0; i<4; i++)
+        pll_put_counter(bits, &pos, 1);  // C1..C4 unused
+
+    memset(cfg, 0, sizeof(pll_config_t));
+    // shift order: bits[143] first = word4 bit 16 ... word0 bit 31 last
+    for (k=0; k<144; k++) {
+        int sh = 143-k;     // position in shift order
+        uint8_t b = bits[k];
+        if (sh < 16)
+            cfg->data[4] |= (uint32_t)b << (16+sh);
+        else
+            cfg->data[3-((sh-16)/32)] |= (uint32_t)b << ((sh-16)%32);
+    }
+}
+
+// Output clock from the crystal (out_clock.c)
+#define PLL_XCLK_CONFIG_ID  15
+static xclk_t xclk;             // line length and PLL settings in use
+static uint8_t xclk_active;
+static int16_t xclk_trim;       // phase step rate (rtl/pll_trim.v)
+
+// the registers cannot be read back: full copies of those with trim bits
+static hv_config3_reg xclk_hv3;
+static misc_config_reg xclk_misc;
+static sl_config3_reg xclk_sl3;
+
+static void xclk_write_trim(uint8_t en) {
+    xclk_hv3.data = (xclk_hv3.data & 0x00ffffff) | (((uint32_t)xclk_trim & 0x7f80) << 17);
+    xclk_misc.data = (xclk_misc.data & 0x01ffffff) | (((uint32_t)xclk_trim & 0x7f) << 25);
+    xclk_sl3.data = (xclk_sl3.data & 0x3fffffff) | ((uint32_t)(en && xclk_active) << 30);
+    sc->hv_out_config3 = xclk_hv3;
+    sc->misc_config = xclk_misc;
+    sc->sl_config3 = xclk_sl3;
+}
+
 int pll_reconfigure(uint8_t mult, uint32_t pclk_i_hz, uint8_t bwsel)
 {
     uint8_t id;
     int config_changed = 0;
+    static pll_config_t xclk_cfg;
+    pll_config_t cfg;
+
+    if (xclk_active && (cm.avinput != AV_TESTPAT)) {
+        config_changed = !!(sys_ctrl & PLL_BYPASS) || !(sys_ctrl & XCLK_MODE);
+        sys_ctrl &= ~PLL_BYPASS;
+        sys_ctrl |= XCLK_MODE;
+        pll_reconfig->pll_config_status.reset = 0;
+        IOWR_ALTERA_AVALON_PIO_DATA(PIO_0_BASE, sys_ctrl);
+        usleep(10);
+
+        pll_make(xclk.n, xclk.m, xclk.c, &cfg);
+        if ((pll_reconfig->pll_config_status.c_config_id != PLL_XCLK_CONFIG_ID) || memcmp(&cfg, &xclk_cfg, sizeof(pll_config_t))) {
+            // no phase steps during the reconfiguration (update_sc_config() turns them on again)
+            xclk_write_trim(0);
+            memcpy((void*)pll_reconfig->pll_config_data.data, cfg.data, sizeof(pll_config_t));
+            pll_reconfig->pll_config_status.t_config_id = PLL_XCLK_CONFIG_ID;
+            printf("Reconfiguring FPGA PLL to 27MHz x %u/%u/%u\n", xclk.m, xclk.n, xclk.c);
+
+            // Do not reconfigure if clock switch failed
+            if ((IORD_ALTERA_AVALON_PIO_DATA(PIO_1_BASE) & PLL_ACTIVECLK_MASK) == 0) {
+                if (pll_reconfig->pll_config_status.busy) {
+                    pll_reconfig->pll_config_status.reset = 1;
+                    usleep(1);
+                }
+                pll_reconfig->pll_config_status.reset = 0;
+                pll_reconfig->pll_config_status.update = 1;
+                usleep(10);
+                xclk_cfg = cfg;
+            }
+            config_changed = 1;
+        }
+        return config_changed;
+    }
+    xclk_active = 0;
+    sys_ctrl &= ~XCLK_MODE;
 
     if ((mult > 1) || ((bwsel == 1) && (pclk_i_hz < 40000000UL)) || (cm.avinput == AV_TESTPAT)) {
         if ((mult == 2) && (pclk_i_hz > 50000000UL))
@@ -615,13 +714,68 @@ void update_sc_config()
     sc->hv_in_config3 = hv_in_config3;
     sc->hv_out_config = hv_out_config;
     sc->hv_out_config2 = hv_out_config2;
-    sc->hv_out_config3 = hv_out_config3;
+    xclk_hv3 = hv_out_config3;
     sc->xy_out_config = xy_out_config;
     sc->xy_out_config2 = xy_out_config2;
-    sc->misc_config = misc_config;
+    xclk_misc = misc_config;
     sc->sl_config = sl_config;
     sc->sl_config2 = sl_config2;
-    sc->sl_config3 = sl_config3;
+    xclk_sl3 = sl_config3;
+    xclk_write_trim(1);
+}
+
+void program_mode();
+
+// Output clock for the current source and mode
+static void xclk_setup() {
+    xclk.fp = (uint32_t)cm.pcnt_field << (cm.progressive ? 6 : 7);
+    xclk.lines = (uint32_t)cm.totlines*(vm_conf.y_rpt+1);
+    xclk.h_pre = vmode_out.timings.h_total;
+    xclk_active = xclk_solve(&xclk);
+    if (xclk_active) {
+        vmode_out.timings.h_total = xclk.h;
+        cm.pclk_o_hz = (uint32_t)((27000000ULL*xclk.m)/((uint32_t)xclk.n*xclk.c));
+        xclk_trim = (int16_t)xclk_ff(xclk_rate(&xclk, xclk.fp));
+        printf("Crystal clock: h_total %u trim %d\n", xclk.h, xclk_trim);
+    }
+}
+
+// main loop: frame period over 16 samples 20ms apart, the output clock trim
+// follows it (drift of the source clock; the lock itself is in the FPGA)
+static void xclk_check() {
+    static uint32_t ts_last, sum, mn, mx;
+    static uint8_t n;
+    uint32_t now = (uint32_t)alt_timestamp(), pc = sc->fe_status2.pcnt_field;
+    int32_t ff;
+
+    if (!xclk_active || !cm.sync_active || (cm.avinput == AV_TESTPAT) || (now - ts_last < TIMER_0_FREQ/50))
+        return;
+    ts_last = now;
+    if ((sc->fe_status.vtotal != cm.totlines) || !pc) {
+        n = 0;
+        return;
+    }
+    if (n == 0) {
+        sum = 0;
+        mn = mx = pc;
+    }
+    sum += pc;
+    if (pc < mn) mn = pc;
+    if (pc > mx) mx = pc;
+    if (++n < 16)
+        return;
+    n = 0;
+    if (mx - mn > 32)
+        return;
+    ff = xclk_ff(xclk_rate(&xclk, sum << (cm.progressive ? 2 : 3)));
+    if ((ff > XCLK_RATE_MAX) || (ff < -XCLK_RATE_MAX)) {
+        // set from a transient frame period: do it again
+        cm.pcnt_field = sum/16;
+        program_mode();
+    } else if (ff != xclk_trim) {
+        xclk_trim = ff;
+        xclk_write_trim(1);
+    }
 }
 
 // Configure TVP7002 and scan converter logic based on the video mode
@@ -687,6 +841,7 @@ void program_mode()
 
     dotclk_hz = estimate_dotclk(&vmode_in, h_hz);
     cm.pclk_o_hz = calculate_pclk(pclk_i_hz, &vmode_out, &vm_conf);
+    xclk_setup();
 
     printf("H: %lu.%.2lukHz V: %u.%.2uHz\n", (h_hz+5)/1000, ((h_hz+5)%1000)/10, (vmode_in.timings.v_hz_x100/100), (vmode_in.timings.v_hz_x100%100));
     printf("Estimated source dot clock: %lu.%.2luMHz\n", (dotclk_hz+5000)/1000000, ((dotclk_hz+5000)%1000000)/10000);
@@ -1277,6 +1432,14 @@ int main(int argc, char **argv, char **envp)
                 } else {
                     printf("Sync lost\n");
                     cm.clkcnt = 0; //TODO: proper invalidate
+                    if (xclk_active) {
+                        // no source: no output clock, as with the TVP7002 one
+                        xclk_active = 0;
+                        xclk_write_trim(0);
+                        sys_ctrl |= PLL_BYPASS;
+                        IOWR_ALTERA_AVALON_PIO_DATA(PIO_0_BASE, sys_ctrl);
+                        usleep(10);
+                    }
                     tvp_powerdown();
                     //ths_source_sel(THS_STANDBY, 0);
                     strncpy(row1, avinput_str[cm.avinput], LCD_ROW_LEN+1);
@@ -1304,6 +1467,8 @@ int main(int argc, char **argv, char **envp)
                 break;
             }
         }
+
+        xclk_check();
 
         while (alt_timestamp() < start_ts + MAINLOOP_INTERVAL_US*(TIMER_0_FREQ/1000000)) {}
 
