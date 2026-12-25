@@ -2,21 +2,25 @@ name: Build secondary firmware
 
 on:
   push:
-    branches: [downscaler]
+    branches: [test-stock, test-stock-clock]
   workflow_dispatch:
 
 env:
   # Quartus Lite with Cyclone IV device support
   QUARTUS_IMAGE: raetro/quartus:21.1
-  FW_VERSION: "1.22"
-  FW_SUFFIX: "2nd"
 
 permissions:
   contents: write
 
 jobs:
+  # One fitter seed per job, in parallel; the "pick" job keeps the image of
+  # the seed with the best timing
   build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2, 3, 4]
     steps:
       - name: Free disk space
         run: |
@@ -31,10 +35,61 @@ jobs:
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --recursive --depth 1
 
+      # Toolchain packages are cached (installed without network on later
+      # runs): the apt mirrors sometimes hang
+      - name: Restore toolchain packages
+        id: debs
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/riscv-debs
+          key: riscv-debs-ubuntu-24.04-v2
+
       - name: Install toolchain
+        timeout-minutes: 25
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf picolibc-riscv64-unknown-elf
+          set -u
+          D=~/riscv-debs; mkdir -p "$D"
+          # Ubuntu 24.04 packages (picolibc alone is 158MB: a slow mirror
+          # makes apt time out), checked with their SHA512
+          cat > /tmp/debs.txt <<'LIST'
+          b/binutils-riscv64-unknown-elf/binutils-riscv64-unknown-elf_2.42-1ubuntu1+6_amd64.deb 8ca8c2eab62850886c632004dfe8dc1699966d1f95c059cd41daea1ad00fa9ba7ebe4f84b8b79459ef76c05da2d1dfcabecd3b2e9e8d06a1eae5b228ea303034
+          g/gcc-riscv64-unknown-elf/gcc-riscv64-unknown-elf_13.2.0-11ubuntu1+12_amd64.deb 0b57882434a4bf6eb4c58d13b5f06d1a3f35b59bbcbe6b8e97c9add89c984f70efffa0a94c48551075032cfe095396418db5474dc3cc8960425aab6bf1df15b6
+          p/picolibc/picolibc-riscv64-unknown-elf_1.8.6-2_all.deb d59349043f638467f11b5cf2de8fed0d69f6c816f53f0719397dc477e682ae3f505b29df9fef257e0ce4da057c8969cb8a96bfa03a64fcf49711c6d90bc06e69
+          LIST
+          ok=1
+          while read -r path sum; do
+            f="$D/$(basename "$path")"
+            if [ -f "$f" ] && echo "$sum  $f" | sha512sum -c --quiet; then
+              echo "cached: $(basename "$f")"; continue
+            fi
+            got=0
+            for m in http://azure.archive.ubuntu.com/ubuntu http://archive.ubuntu.com/ubuntu \
+                     http://us.archive.ubuntu.com/ubuntu https://mirrors.edge.kernel.org/ubuntu; do
+              echo "download $(basename "$f") from $m"
+              # give up on a mirror below 200kB/s for 30s
+              if curl -fL --retry 3 --connect-timeout 20 --speed-limit 200000 --speed-time 30 -sS \
+                   -o "$f" "$m/pool/universe/${path//+/%2b}" && echo "$sum  $f" | sha512sum -c --quiet; then
+                got=1; echo "SAVE_DEBS=1" >> "$GITHUB_ENV"; break
+              fi
+              rm -f "$f"
+            done
+            [ "$got" = 1 ] || ok=0
+          done < <(sed 's/^ *//' /tmp/debs.txt)
+          if [ "$ok" = 1 ] && sudo dpkg -i "$D"/*.deb; then
+            riscv64-unknown-elf-gcc --version | head -1
+            exit 0
+          fi
+          # last resort: apt (verbose, no per-command time limit)
+          echo "SAVE_DEBS=0" >> "$GITHUB_ENV"
+          sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y -f \
+            gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf picolibc-riscv64-unknown-elf
+
+      - name: Save toolchain packages
+        if: env.SAVE_DEBS == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/riscv-debs
+          key: riscv-debs-ubuntu-24.04-v2
 
       - name: Pull Quartus image
         run: docker pull -q "$QUARTUS_IMAGE"
@@ -50,7 +105,7 @@ jobs:
           set -o pipefail
           mkdir -p output_files ci_logs
           docker run --rm -v "$PWD:/build" -w /build --entrypoint /bin/bash \
-            "$QUARTUS_IMAGE" -c "bash ./scripts/ci_build_fpga.sh" 2>&1 | tee ci_logs/fpga.log
+            -e SEEDS="${{ matrix.seed }}" "$QUARTUS_IMAGE" -c "bash ./scripts/ci_build_fpga.sh" 2>&1 | tee ci_logs/fpga.log
 
       - name: Fix file ownership (container runs as root)
         if: always()
@@ -60,36 +115,73 @@ jobs:
         run: |
           gcc tools/create_fw_img.c -o tools/create_fw_img
           cd output_files
-          ../tools/create_fw_img ossc_2nd.rbf ../software/sys_controller/mem_init/flash.bin 0x50000 "$FW_VERSION" "$FW_SUFFIX"
-          python3 ../scripts/check_fw_img.py "ossc_${FW_VERSION}-${FW_SUFFIX}.bin"
+          ../tools/create_fw_img ossc_2nd.rbf ../software/sys_controller/mem_init/flash.bin 0x50000 1.22 2nd
+          mv ossc_1.22-2nd.bin ossc_2nd_v1.22.bin
+          python3 ../scripts/check_fw_img.py ossc_2nd_v1.22.bin
 
       - name: Timing summary
         if: always()
         run: |
+          cat output_files/ossc.fit.summary || true
           grep -A40 "Slow 1200mV 85C Model Setup Summary" output_files/ossc.sta.rpt | head -40 || true
           grep -i "critical warning" output_files/*.rpt | head -40 || true
-
-      # Build outputs and logs are also pushed to the "ci-out" branch, so they
-      # can be fetched with plain git.
-      - name: Publish to ci-out branch
-        if: always()
-        run: |
-          mkdir -p /tmp/out && cd /tmp/out
-          cp "$GITHUB_WORKSPACE"/output_files/ossc_*-*.bin . 2>/dev/null || true
-          cp "$GITHUB_WORKSPACE"/output_files/*.summary "$GITHUB_WORKSPACE"/output_files/*.rpt . 2>/dev/null || true
-          cp "$GITHUB_WORKSPACE"/ci_logs/* "$GITHUB_WORKSPACE"/output_files/timing.txt . 2>/dev/null || true
-          echo "${GITHUB_SHA} run ${GITHUB_RUN_ID} ${{ job.status }}" > BUILD_INFO.txt
-          git init -q -b ci-out
-          git -c user.name=ci -c user.email=ci@localhost add -A
-          git -c user.name=ci -c user.email=ci@localhost commit -q -m "CI output for ${GITHUB_SHA::8}"
-          git push -f -q "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-out
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ossc-2nd-fw
+          name: seed-${{ matrix.seed }}
           path: |
-            output_files/ossc_*-*.bin
+            output_files/ossc_*_v*.bin
             output_files/*.rpt
             output_files/*.summary
+            output_files/timing.txt
+            ci_logs/fpga.log
           if-no-files-found: warn
+
+  pick:
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: seeds
+
+      # Best seed: timing met, then the largest worst setup slack
+      - name: Pick the best seed
+        run: |
+          best=""; best_slack=-1000
+          for d in seeds/seed-*; do
+            [ -f "$d/output_files/ossc.sta.summary" ] || continue
+            ls "$d"/output_files/ossc_*_v*.bin > /dev/null 2>&1 || continue
+            slack=$(awk '/Setup/{s=1} s && /^Slack/{print $3; s=0}' "$d/output_files/ossc.sta.summary" | sort -g | head -1)
+            echo "$d: worst setup slack $slack ($(cat "$d/output_files/timing.txt" 2>/dev/null))"
+            if awk -v a="$slack" -v b="$best_slack" 'BEGIN{exit !(a > b)}'; then best="$d"; best_slack="$slack"; fi
+          done
+          [ -n "$best" ] || { echo "no successful build"; exit 1; }
+          echo "Best: $best (worst setup slack $best_slack)"
+          mkdir -p out
+          cp "$best"/output_files/ossc_*_v*.bin "$best"/output_files/*.summary "$best"/output_files/*.rpt "$best"/output_files/timing.txt out/ 2>/dev/null || true
+          cp "$best"/ci_logs/fpga.log out/ 2>/dev/null || true
+          echo "$best worst setup slack $best_slack" > out/SEED.txt
+          for d in seeds/seed-*; do
+            echo "$d: $(awk '/Setup/{s=1} s && /^Slack/{print $3; s=0}' "$d/output_files/ossc.sta.summary" 2>/dev/null | sort -g | head -1)" >> out/SEED.txt
+          done
+
+      # Build outputs and logs are also pushed to the "ci-out-cvbs" branch,
+      # so they can be fetched with plain git.
+      # (test branches: ci-out-<branch>)
+      - name: Publish to ci-out-cvbs branch
+        run: |
+          OUT=ci-out-${GITHUB_REF_NAME}
+          cd out
+          echo "${GITHUB_SHA} run ${GITHUB_RUN_ID}" > BUILD_INFO.txt
+          git init -q -b "$OUT"
+          git -c user.name=ci -c user.email=ci@localhost add -A
+          git -c user.name=ci -c user.email=ci@localhost commit -q -m "CI output for ${GITHUB_SHA::8}"
+          git push -f -q "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ossc-cv-fw
+          path: out/
