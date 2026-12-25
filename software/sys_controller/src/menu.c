@@ -94,6 +94,8 @@ static const char* const shmask_mode_desc[] = { "Off", "A-Grille", "TV", "PVM", 
 static const char* const lumacode_mode_desc[] = { "Off", "VIC20", "C64", "Spectrum", "Coleco/MSX", "Intellivision", "G7000", "MC6847", "Master System", "NES", "Atari GTIA", "Atari VCS", "Atari 7800" };
 static const char* const lumacode_pal_desc[] = { "PAL", "NTSC", c_lc_palette_set.name };
 static const char* const adc_pll_bw_desc[] = { "High", "Medium", "Low", "Ultra low" };
+static const char* const xclk_desc[] = { "Crystal", "Source" };
+extern alt_u8 xclk_off;
 static const char* const fpga_pll_bw_desc[] = { "High", "Low" };
 static const char* const palset_type_arr[] = { "Custom .txt", "NES .pal" };
 
@@ -188,6 +190,7 @@ MENU(menu_sync, P99_PROTECT({ \
     { "H-PLL Pre-Coast",                        OPT_AVCONFIG_NUMVALUE,  { .num = { &tc.pre_coast,   OPT_NOWRAP, 0, PLL_COAST_MAX, lines_disp } } },
     { "H-PLL Post-Coast",                       OPT_AVCONFIG_NUMVALUE,  { .num = { &tc.post_coast,  OPT_NOWRAP, 0, PLL_COAST_MAX, lines_disp } } },
     { "ADC PLL BW",                             OPT_AVCONFIG_SELECTION, { .sel = { &tc.adc_pll_bw,  OPT_WRAP,   SETTING_ITEM(adc_pll_bw_desc) } } },
+    { "Output clock",                           OPT_AVCONFIG_SELECTION, { .sel = { &xclk_off, OPT_WRAP,   SETTING_ITEM(xclk_desc) } } },
     { "FPGA PLL BW",                            OPT_AVCONFIG_SELECTION, { .sel = { &tc.fpga_pll_bw, OPT_WRAP,   SETTING_ITEM(fpga_pll_bw_desc) } } },
 }))
 

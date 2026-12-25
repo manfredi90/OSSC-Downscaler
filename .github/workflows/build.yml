@@ -115,9 +115,9 @@ jobs:
         run: |
           gcc tools/create_fw_img.c -o tools/create_fw_img
           cd output_files
-          ../tools/create_fw_img ossc_2nd.rbf ../software/sys_controller/mem_init/flash.bin 0x50000 1.22 2nd
-          mv ossc_1.22-2nd.bin ossc_2nd_v1.22.bin
-          python3 ../scripts/check_fw_img.py ossc_2nd_v1.22.bin
+          ../tools/create_fw_img ossc_2nd.rbf ../software/sys_controller/mem_init/flash.bin 0x50000 1.22 x1
+          mv ossc_1.22-x1.bin ossc_2nd_xclk_v0.1.bin
+          python3 ../scripts/check_fw_img.py ossc_2nd_xclk_v0.1.bin
 
       - name: Timing summary
         if: always()

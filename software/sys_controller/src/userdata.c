@@ -159,6 +159,10 @@ int write_userdata(uint8_t entry) {
         return -1;
     }
 
+    // test build in the second slot: the settings in flash belong to the
+    // official firmware, they are read but never written
+    return -9;
+
     memset(&hdr, 0x00, sizeof(ude_hdr));
     strlcpy(hdr.userdata_key, "USRDATA", 8);
     hdr.type = (entry > MAX_PROFILE) ? UDE_INITCFG : UDE_PROFILE;

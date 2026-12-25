@@ -277,6 +277,7 @@ static void pll_make(uint16_t n, uint16_t m, uint16_t c, pll_config_t *cfg) {
 #define PLL_XCLK_CONFIG_ID  15
 static xclk_t xclk;             // line length and PLL settings in use
 static uint8_t xclk_active;
+alt_u8 xclk_off, xclk_off_cur;  // Output clock menu item: 0 = crystal, 1 = source (stock); not saved
 static int16_t xclk_trim;       // phase step rate (rtl/pll_trim.v)
 
 // the registers cannot be read back: full copies of those with trim bits
@@ -291,6 +292,17 @@ static void xclk_write_trim(uint8_t en) {
     sc->hv_out_config3 = xclk_hv3;
     sc->misc_config = xclk_misc;
     sc->sl_config3 = xclk_sl3;
+}
+
+// no source: no output clock, as with the TVP7002 one
+static void xclk_stop() {
+    if (xclk_active) {
+        xclk_active = 0;
+        xclk_write_trim(0);
+        sys_ctrl |= PLL_BYPASS;
+        IOWR_ALTERA_AVALON_PIO_DATA(PIO_0_BASE, sys_ctrl);
+        usleep(10);
+    }
 }
 
 int pll_reconfigure(uint8_t mult, uint32_t pclk_i_hz, uint8_t bwsel)
@@ -491,7 +503,7 @@ status_t get_status(tvp_sync_input_t syncinput)
             status = (status < MODE_CHANGE) ? MODE_CHANGE : status;
         }
 
-        if (memcmp(&tc, &cm.cc, offsetof(avconfig_t, sl_mode)) || (update_cur_vm == 1))
+        if (memcmp(&tc, &cm.cc, offsetof(avconfig_t, sl_mode)) || (update_cur_vm == 1) || (xclk_off != xclk_off_cur))
             status = (status < MODE_CHANGE) ? MODE_CHANGE : status;
 
         cm.totlines = totlines;
@@ -731,10 +743,10 @@ static void xclk_setup() {
     xclk.fp = (uint32_t)cm.pcnt_field << (cm.progressive ? 6 : 7);
     xclk.lines = (uint32_t)cm.totlines*(vm_conf.y_rpt+1);
     xclk.h_pre = vmode_out.timings.h_total;
-    xclk_active = xclk_solve(&xclk);
+    xclk_active = !xclk_off && xclk_solve(&xclk);
     if (xclk_active) {
         vmode_out.timings.h_total = xclk.h;
-        cm.pclk_o_hz = (uint32_t)((27000000ULL*xclk.m)/((uint32_t)xclk.n*xclk.c));
+        cm.pclk_o_hz = (vm_conf.tx_pixelrep+1)*(uint32_t)((27000000ULL*xclk.m)/((uint32_t)xclk.n*xclk.c));
         xclk_trim = (int16_t)xclk_ff(xclk_rate(&xclk, xclk.fp));
         printf("Crystal clock: h_total %u trim %d\n", xclk.h, xclk_trim);
     }
@@ -785,6 +797,7 @@ void program_mode()
     alt_u8 h_syncinlen, v_syncinlen, macrovis, hdmitx_pclk_level, osd_x_size, osd_y_size;
     alt_u32 h_hz, h_synclen_px, pclk_i_hz, dotclk_hz, pll_h_total;
 
+    xclk_off_cur = xclk_off;
     memset(&vmode_in, 0, sizeof(mode_data_t));
 
     vmode_in.timings.v_hz_x100 = (100*TVP_EXTCLK_HZ)/cm.pcnt_field;
@@ -813,6 +826,7 @@ void program_mode()
 
     if (retval == -1) {
         printf ("ERROR: no suitable mode preset found\n");
+        xclk_stop();
         vm_conf.si_pclk_mult = 0;
         return;
     }
@@ -1091,6 +1105,8 @@ void print_vm_stats() {
         sniprintf((char*)osd->osd_array.data[row][1], OSD_CHAR_COLS, "%-5u %-5u", vmode_out.timings.h_active, vmode_out.timings.v_active);
         sniprintf((char*)osd->osd_array.data[++row][0], OSD_CHAR_COLS, "H/V total:");
         sniprintf((char*)osd->osd_array.data[row][1], OSD_CHAR_COLS, "%-5u %-5u", vmode_out.timings.h_total, vmode_out.timings.v_total);
+        sniprintf((char*)osd->osd_array.data[++row][0], OSD_CHAR_COLS, "Output clock:");
+        sniprintf((char*)osd->osd_array.data[row][1], OSD_CHAR_COLS, xclk_active ? "Crystal" : "Source");
         row++;
 
         sniprintf((char*)osd->osd_array.data[++row][0], OSD_CHAR_COLS, "Profile:");
@@ -1358,6 +1374,7 @@ int main(int argc, char **argv, char **envp)
             cm.sync_active = 0;
             last_input = target_input;
             ths_source_sel(target_ths, (cm.cc.video_lpf > 1) ? (VIDEO_LPF_MAX-cm.cc.video_lpf) : THS_LPF_BYPASS);
+            xclk_stop();
             tvp_powerdown();
             DisableAudioOutput();
             if (pcm1862_active)
@@ -1432,14 +1449,7 @@ int main(int argc, char **argv, char **envp)
                 } else {
                     printf("Sync lost\n");
                     cm.clkcnt = 0; //TODO: proper invalidate
-                    if (xclk_active) {
-                        // no source: no output clock, as with the TVP7002 one
-                        xclk_active = 0;
-                        xclk_write_trim(0);
-                        sys_ctrl |= PLL_BYPASS;
-                        IOWR_ALTERA_AVALON_PIO_DATA(PIO_0_BASE, sys_ctrl);
-                        usleep(10);
-                    }
+                    xclk_stop();
                     tvp_powerdown();
                     //ths_source_sel(THS_STANDBY, 0);
                     strncpy(row1, avinput_str[cm.avinput], LCD_ROW_LEN+1);

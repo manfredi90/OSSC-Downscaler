@@ -29,7 +29,7 @@
 #ifdef OSDLANG_JP
 #define FW_SUFFIX              "j"
 #else
-#define FW_SUFFIX              "-2"   // secondary-slot build
+#define FW_SUFFIX              "-x1"  // secondary slot, test 0.1 of the crystal output clock
 #endif
 
 typedef struct {
